@@ -98,6 +98,7 @@ def main(args):
 
     model.to(device)
 
+    # Model without DistributedDataParallel (DDP)
     model_without_ddp = model
     logger.info(str(model_without_ddp))
 
@@ -134,8 +135,11 @@ def main(args):
     logger.info(f"Optimizer: {optimizer}")
     logger.info(f"Learning-Rate Schedule: {lr_schedule}")
 
+    # NativeScaler is a class that scales the gradients and performs gradient clipping.
+    # It is used to avoid numerical instability during training.
     loss_scaler = NativeScaler()
 
+    # Load the model from the checkpoint if args.resume is set.
     load_model(
         args=args,
         model_without_ddp=model_without_ddp,

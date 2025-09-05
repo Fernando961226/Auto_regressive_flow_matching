@@ -66,8 +66,23 @@ projects/image_latent/outputs
 
 outputs/
 output_dir/
+data/
+
+
 
 *logs/
 *mixture_uniform_step=320001/
 *.out
 *.err
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.tiff
+*.bmp
+*.gif
+*.mp4
+*.webm
+*.zip
+*.gif
+*.pth 

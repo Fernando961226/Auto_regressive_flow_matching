@@ -16,13 +16,11 @@ class AffineProbPath(ProbPath):
     r"""The ``AffineProbPath`` class represents a specific type of probability path where the transformation between distributions is affine.
     An affine transformation can be represented as:
 
-    .. math::
+        $$X_t = \alpha_t X_1 + \sigma_t X_0$$,
 
-        X_t = \alpha_t X_1 + \sigma_t X_0,
+    where $$X_t$$ is the transformed data point at time $t$. $X_0$ and :math:$X_1$ are the source and target data points, respectively. $\alpha_t$ and $\sigma_t$ are the parameters of the affine transformation at time $t$.
 
-    where :math:`X_t` is the transformed data point at time `t`. :math:`X_0` and :math:`X_1` are the source and target data points, respectively. :math:`\alpha_t` and :math:`\sigma_t` are the parameters of the affine transformation at time `t`.
-
-    The scheduler is responsible for providing the time-dependent parameters :math:`\alpha_t` and :math:`\sigma_t`, as well as their derivatives, which define the affine transformation at any given time `t`.
+    The scheduler is responsible for providing the time-dependent parameters $\alpha_t$ and $\sigma_t$, as well as their derivatives, which define the affine transformation at any given time $t$.
 
     Using ``AffineProbPath`` in the flow matching framework:
 
@@ -47,7 +45,7 @@ class AffineProbPath(ProbPath):
             loss.backward()
 
     Args:
-        scheduler (Scheduler): An instance of a scheduler that provides the parameters :math:`\alpha_t`, :math:`\sigma_t`, and their derivatives over time.
+        scheduler (Scheduler): An instance of a scheduler that provides the parameters $\alpha_t$, $\sigma_t$, and their derivatives over time.
 
     """
 
@@ -57,8 +55,8 @@ class AffineProbPath(ProbPath):
     def sample(self, x_0: Tensor, x_1: Tensor, t: Tensor) -> PathSample:
         r"""Sample from the affine probability path:
 
-        | given :math:`(X_0,X_1) \sim \pi(X_0,X_1)` and a scheduler :math:`(\alpha_t,\sigma_t)`.
-        | return :math:`X_0, X_1, X_t = \alpha_t X_1 + \sigma_t X_0`, and the conditional velocity at :math:`X_t, \dot{X}_t = \dot{\alpha}_t X_1 + \dot{\sigma}_t X_0`.
+        # | given $$(X_0,X_1) \sim \pi(X_0,X_1)$$ and a scheduler $$(\alpha_t,\sigma_t)$$.
+        | return $X_0, X_1, X_t = \alpha_t X_1 + \sigma_t X_0$, and the conditional velocity at $X_t, \dot{X}_t = \dot{\alpha}_t X_1 + \dot{\sigma}_t X_0$.
 
         Args:
             x_0 (Tensor): source data point, shape (batch_size, ...).
@@ -66,7 +64,7 @@ class AffineProbPath(ProbPath):
             t (Tensor): times in [0,1], shape (batch_size).
 
         Returns:
-            PathSample: a conditional sample at :math:`X_t \sim p_t`.
+            PathSample: a conditional sample at $X_t \sim p_t$.
         """
         self.assert_sample_shape(x_0=x_0, x_1=x_1, t=t)
 

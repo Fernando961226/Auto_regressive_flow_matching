@@ -195,3 +195,123 @@ class ODESolver(Solver):
             return sol, source_log_p + log_det[-1]
         else:
             return sol[-1], source_log_p + log_det[-1]
+
+    def velocity_field_grid(
+        self,
+        time_steps: Union[Sequence[float], Tensor],
+        x_range: Tuple[float, float] = (-3.0, 3.0),
+        y_range: Tuple[float, float] = (-3.0, 3.0),
+        num_points: int = 25,
+        batch_size: Optional[int] = None,
+        device: Optional[torch.device] = None,
+        dtype: Optional[torch.dtype] = None,
+        normalize: bool = False,
+        enable_grad: bool = False,
+        **model_extras,
+    ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """Evaluate the velocity field on a 2D grid for given time steps.
+
+        Intended for visualization (e.g., matplotlib quiver). Returns grid coordinates and
+        stacked velocity components for each time step.
+
+        Args:
+            time_steps (Union[Sequence[float], Tensor]): Sequence of time values to evaluate at. Can be list/tuple or a tensor.
+            x_range (Tuple[float, float]): Range for x-axis (min, max). Defaults to (-3, 3).
+            y_range (Tuple[float, float]): Range for y-axis (min, max). Defaults to (-3, 3).
+            num_points (int): Number of grid points per axis. Defaults to 25.
+            batch_size (Optional[int]): Optional batch size for evaluating the model in chunks to reduce memory.
+            device (Optional[torch.device]): Torch device for computation. Defaults to CPU if not provided.
+            dtype (Optional[torch.dtype]): Torch dtype for the grid tensors. Defaults to float32 if not provided.
+            normalize (bool): If True, return unit vectors for (U, V) per grid point.
+            enable_grad (bool): Whether to enable gradients during evaluation. Defaults to False.
+            **model_extras: Extra inputs forwarded to the velocity model.
+
+        Returns:
+            Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]: A tuple containing:
+                - times: Tensor [T] with time values
+                - X: Meshgrid tensor of shape [H, W] with x-coordinates
+                - Y: Meshgrid tensor of shape [H, W] with y-coordinates
+                - U: Tensor of shape [T, H, W] with x-velocity components
+                - V: Tensor of shape [T, H, W] with y-velocity components
+
+        Notes:
+            - If the underlying model returns dimensionality != 2, U and V will take the first two components.
+            - Use matplotlib.pyplot.quiver(X.cpu(), Y.cpu(), U[t].cpu(), V[t].cpu()) to plot for a given t-index.
+        """
+        # Prepare time tensor
+        if isinstance(time_steps, torch.Tensor):
+            times = time_steps.detach().clone()
+        else:
+            times = torch.tensor(list(time_steps), dtype=torch.float32)
+
+        # Device / dtype defaults
+        if device is None:
+            device = times.device if times.is_cuda else torch.device("cpu")
+        if dtype is None:
+            dtype = torch.float32
+
+        times = times.to(device=device, dtype=dtype)
+
+        # Build grid
+        xs = torch.linspace(
+            x_range[0], x_range[1], num_points, device=device, dtype=dtype
+        )
+        ys = torch.linspace(
+            y_range[0], y_range[1], num_points, device=device, dtype=dtype
+        )
+        Y, X = torch.meshgrid(ys, xs, indexing="ij")  # shapes [H, W]
+        H, W = Y.shape
+        grid_points = torch.stack([X.reshape(-1), Y.reshape(-1)], dim=1)  # [H*W, 2]
+
+        # Containers for velocities per time
+        U_list: list[Tensor] = []
+        V_list: list[Tensor] = []
+
+        def eval_in_batches(points: Tensor, t_value: float) -> Tensor:
+            # Evaluate velocity_model at all grid points for a fixed time
+            total = points.shape[0]
+            if batch_size is None or batch_size >= total:
+                t_vec = torch.full((total,), float(t_value), device=device, dtype=dtype)
+                with torch.set_grad_enabled(enable_grad):
+                    vel = self.velocity_model(x=points, t=t_vec, **model_extras)
+                return vel
+            else:
+                chunks: list[Tensor] = []
+                for start in range(0, total, batch_size):
+                    end = min(start + batch_size, total)
+                    pts = points[start:end]
+                    t_vec = torch.full(
+                        (pts.shape[0],), float(t_value), device=device, dtype=dtype
+                    )
+                    with torch.set_grad_enabled(enable_grad):
+                        v = self.velocity_model(x=pts, t=t_vec, **model_extras)
+                    chunks.append(v)
+                return torch.cat(chunks, dim=0)
+
+        # Loop over time steps
+        for t in times:
+            vel = eval_in_batches(grid_points, float(t.item()))  # [H*W, D]
+            # Ensure at least two components
+            if vel.dim() == 1:
+                vel = vel.unsqueeze(-1)
+            if vel.size(-1) < 2:
+                # Pad with zeros to have 2 components for quiver plots
+                pad = 2 - vel.size(-1)
+                vel = torch.nn.functional.pad(vel, (0, pad))
+
+            vel_xy = vel[:, :2].reshape(H, W, 2)
+            U = vel_xy[..., 0]
+            V = vel_xy[..., 1]
+
+            if normalize:
+                mag = torch.clamp(torch.sqrt(U**2 + V**2), min=1e-8)
+                U = U / mag
+                V = V / mag
+
+            U_list.append(U)
+            V_list.append(V)
+
+        U_stack = torch.stack(U_list, dim=0)  # [T, H, W]
+        V_stack = torch.stack(V_list, dim=0)  # [T, H, W]
+
+        return times, X, Y, U_stack, V_stack

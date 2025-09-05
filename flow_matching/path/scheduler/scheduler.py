@@ -19,10 +19,12 @@ class SchedulerOutput:
     r"""Represents a sample of a conditional-flow generated probability path.
 
     Attributes:
-        alpha_t (Tensor): :math:`\alpha_t`, shape (...).
-        sigma_t (Tensor): :math:`\sigma_t`, shape (...).
-        d_alpha_t (Tensor): :math:`\frac{\partial}{\partial t}\alpha_t`, shape (...).
-        d_sigma_t (Tensor): :math:`\frac{\partial}{\partial t}\sigma_t`, shape (...).
+        alpha_t (Tensor): $\alpha_t$, shape (...).
+        sigma_t (Tensor): $\sigma_t$, shape (...).
+
+        d_alpha_t (Tensor): $\frac{\partial}{\partial t}\alpha_t$, shape (...).
+
+        d_sigma_t (Tensor): $\frac{\partial}{\partial t}\sigma_t$, shape (...).
 
     """
 
