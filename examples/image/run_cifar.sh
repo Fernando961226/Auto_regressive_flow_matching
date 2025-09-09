@@ -1,5 +1,5 @@
 #!/bin/bash
-python train.py \
+torchrun --standalone --nproc_per_node=2 train.py \
 --dataset=cifar10 \
 --data_path=./data/cifar10_data \
 --batch_size=64 \
@@ -11,6 +11,11 @@ python train.py \
 --ode_options '{"nfe": 50}' \
 --use_ema \
 --edm_schedule \
+--eval_frequency=1 \
+--compute_fid \
+--fid_samples=500 \
 --skewed_timesteps \
+--use_wandb \
+--wandb_project=flow_matching \
 --output_dir=./output_dir/cifar10 \
 

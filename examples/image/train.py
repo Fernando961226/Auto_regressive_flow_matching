@@ -39,6 +39,25 @@ def main(args):
     )
     distributed_mode.init_distributed_mode(args)
 
+    # --- W&B Initialization and Output Dir Logic ---
+    # We initialize wandb in the main process, and it returns the run object.
+    if distributed_mode.is_main_process() and args.use_wandb:
+        import wandb
+
+        run = wandb.init(
+            project=args.wandb_project,
+            entity=args.wandb_entity,
+            config=args,
+            name=args.wandb_run_name,
+        )
+        # We update the output directory to include the wandb run name.
+        # This links the local artifacts (checkpoints) to the specific wandb run.
+        args.output_dir = os.path.join(args.output_dir, run.name)
+
+    # Create the output directory if it doesn't exist
+    if args.output_dir and distributed_mode.is_main_process():
+        Path(args.output_dir).mkdir(parents=True, exist_ok=True)
+
     logger.info("job dir: {}".format(os.path.dirname(os.path.realpath(__file__))))
     logger.info("{}".format(args).replace(", ", ",\n"))
     if distributed_mode.is_main_process():
@@ -212,6 +231,11 @@ def main(args):
             ) as f:
                 f.write(json.dumps(log_stats) + "\n")
 
+            # --- Log metrics to W&B ---
+            # We log the collected stats at the end of the epoch.
+            if args.use_wandb:
+                wandb.log(log_stats, step=epoch)
+
         if args.test_run or args.eval_only:
             break
 
@@ -219,10 +243,14 @@ def main(args):
     total_time_str = str(datetime.timedelta(seconds=int(total_time)))
     logger.info(f"Training time {total_time_str}")
 
+    # --- Finish W&B Run ---
+    if distributed_mode.is_main_process() and args.use_wandb:
+        wandb.finish()
+
 
 if __name__ == "__main__":
     args = get_args_parser()
     args = args.parse_args()
-    if args.output_dir:
-        Path(args.output_dir).mkdir(parents=True, exist_ok=True)
+    # The output directory is now created inside the main function after wandb is initialized
+    # so we remove the creation logic from here.
     main(args)

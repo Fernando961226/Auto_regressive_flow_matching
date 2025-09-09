@@ -177,15 +177,42 @@ def get_args_parser():
     )
     parser.add_argument("--no_pin_mem", action="store_false", dest="pin_mem")
     parser.set_defaults(pin_mem=True)
-    # distributed training parameters
+
+    # distributed training parameters (Not needed we are going to use torchrun)
+    # parser.add_argument(
+    #     "--world_size", default=1, type=int, help="number of distributed processes"
+    # )
+    # parser.add_argument("--local_rank", default=-1, type=int)
+    # parser.add_argument("--dist_on_itp", action="store_true")
+    # parser.add_argument(
+    #     "--dist_url", default="env://", help="url used to set up distributed training"
+    # )
+
+    # --- W&B arguments ---
     parser.add_argument(
-        "--world_size", default=1, type=int, help="number of distributed processes"
+        "--use_wandb",
+        action="store_true",
+        help="Enable logging to Weights & Biases.",
     )
-    parser.add_argument("--local_rank", default=-1, type=int)
-    parser.add_argument("--dist_on_itp", action="store_true")
     parser.add_argument(
-        "--dist_url", default="env://", help="url used to set up distributed training"
+        "--wandb_project",
+        default="flow_matching",
+        type=str,
+        help="Name of the W&B project.",
     )
+    parser.add_argument(
+        "--wandb_entity",
+        default=None,  # Or your username
+        type=str,
+        help="Your W&B entity (username or team).",
+    )
+    parser.add_argument(
+        "--wandb_run_name",
+        default=None,
+        type=str,
+        help="A specific name for the W&B run. If not provided, W&B will generate one.",
+    )
+
     parser.add_argument(
         "--test_run",
         action="store_true",

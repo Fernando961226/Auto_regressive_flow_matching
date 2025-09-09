@@ -128,6 +128,7 @@ def train_one_epoch(
             model.module.update_ema()
 
         lr = optimizer.param_groups[0]["lr"]
+
         if data_iter_step % PRINT_FREQUENCY == 0:
             logger.info(
                 f"Epoch {epoch} [{data_iter_step}/{len(data_loader)}]: loss = {batch_loss.compute()}, lr = {lr}"

@@ -86,3 +86,7 @@ data/
 *.zip
 *.gif
 *.pth 
+
+# Wandb local logs
+/wandb/ 
+examples/image/wandb/
