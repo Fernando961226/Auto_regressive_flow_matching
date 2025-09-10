@@ -247,6 +247,10 @@ def main(args):
     if distributed_mode.is_main_process() and args.use_wandb:
         wandb.finish()
 
+    # Terminate distributed mode and do cleanup
+    if distributed_mode.is_dist_avail_and_initialized():
+        distributed_mode.terminate_distributed_mode()
+
 
 if __name__ == "__main__":
     args = get_args_parser()

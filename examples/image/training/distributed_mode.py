@@ -80,3 +80,7 @@ def init_distributed_mode(args):
         timeout=timedelta(hours=1),
     )
     torch.distributed.barrier()
+
+
+def terminate_distributed_mode():
+    dist.destroy_process_group()

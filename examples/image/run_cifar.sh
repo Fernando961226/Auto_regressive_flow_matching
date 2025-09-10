@@ -1,5 +1,6 @@
 #!/bin/bash
-torchrun --standalone --nproc_per_node=2 train.py \
+# torchrun --standalone --nproc_per_node=3 train.py \
+python train.py \
 --dataset=cifar10 \
 --data_path=./data/cifar10_data \
 --batch_size=64 \
