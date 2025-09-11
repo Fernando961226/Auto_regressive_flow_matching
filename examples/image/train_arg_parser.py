@@ -7,7 +7,7 @@ import argparse
 import json
 import logging
 
-from models.model_configs import MODEL_CONFIGS
+from models.model_configs import list_available_datasets
 from torchdiffeq._impl.odeint import SOLVERS
 
 logger = logging.getLogger(__name__)
@@ -73,10 +73,17 @@ def get_args_parser():
     # Dataset parameters
     parser.add_argument(
         "--dataset",
-        default=list(MODEL_CONFIGS.keys())[0],
+        default=list_available_datasets()[0],
         type=str,
-        choices=list(MODEL_CONFIGS.keys()),
+        choices=list_available_datasets(),
         help="Dataset to use.",
+    )
+    parser.add_argument(
+        "--model_type",
+        default="UNet",
+        type=str,
+        choices=["UNet", "DiT"],
+        help="Model type to use (UNet or DiT).",
     )
     parser.add_argument(
         "--data_path",

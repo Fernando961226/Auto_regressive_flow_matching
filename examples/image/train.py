@@ -110,7 +110,8 @@ def main(args):
     # define the model
     logger.info("Initializing Model")
     model = instantiate_model(
-        architechture=args.dataset,
+        dataset=args.dataset,
+        model_type=args.model_type,
         is_discrete=args.discrete_flow_matching,
         use_ema=args.use_ema,
     )

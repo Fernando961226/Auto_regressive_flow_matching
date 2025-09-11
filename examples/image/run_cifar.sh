@@ -19,4 +19,5 @@ python train.py \
 --use_wandb \
 --wandb_project=flow_matching \
 --output_dir=./output_dir/cifar10 \
+--test_run
 
