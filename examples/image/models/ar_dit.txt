@@ -1,0 +1,185 @@
+### Autoregressive DiT
+
+# The models is supposed to work similary to DiT but instead can work as an auto-regressive model. 
+
+# This means that each token can be in their own individual time. 
+# Instead of the current DiT where all token in have sample have the same time.
+# This can be done by instead having shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp , gate_mlp be of shape (N,T,D)
+# Thus, they attend to individual tokens. 
+
+# For training:
+# To Promote the auto-regressive nature of the model we will have full attention for all token with time at T=1. Fully denoised
+# Any other token with T<1 will have casual attention. 
+
+# The way we are doing to do this is by first adding the sinosudial positional embeddings which represent the part of the image they are taking in. 
+# Then once they have that we are going to move all the token with T=1 to the front of the tensor (N,T,D)
+# The for the rest of the token we are going order from decreasing time (meaning T closer to 1 first)
+# This token will have causal attention and will be only used for the loss function
+# 
+# We are going to need to output a mask for the loss function. (so we know which token to use)
+#  
+# thus the attention matrix should looke something like this.
+# 7x7 Attention Matrix (First 2 tokens full, rest causal)
+# =======================================================
+
+#      To:  [0] [1] [2] [3] [4] [5] [6]
+# From:
+# [0]      1   1   0   0   0   0   0   ← First token: attends to [0,1]
+# [1]      1   1   0   0   0   0   0   ← Second token: attends to [0,1]
+# [2]      1   1   1   0   0   0   0   ← Causal: attends to [0,1,2]
+# [3]      1   1   1   1   0   0   0   ← Causal: attends to [0,1,2,3]
+# [4]      1   1   1   1   1   0   0   ← Causal: attends to [0,1,2,3,4]
+# [5]      1   1   1   1   1   1   0   ← Causal: attends to [0,1,2,3,4,5]
+# [6]      1   1   1   1   1   1   1   ← Causal: attends to [0,1,2,3,4,5,6]
+
+# You can speed up this attnetion by breaking it up into two parts  the full attention and the causal attention.
+
+
+# Next we are need to add a new ODESolver specific for type of model.
+# The main reason is that since each token is in its own time, then using torchdiffeqn would not work for this. 
+# In torchdiff eqn you pass func, x and t. However in our case we would instead need to pass [x's] and [t's]
+# I think the best approach is to code ourselves some differential eqn solvers that can handdle this. 
+# let's aim to writing euler and mid point solutions. 
+
+
+#                     Input x (N, T, D)
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │ LayerNorm│ (norm1)
+#                     │ (no bias)│
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │Modulate │ ◄─── shift_msa, scale_msa
+#                     │(adaLN)  │
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │Attention│ (Multi-Head)
+#                     │         │
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │  Gate   │ ◄─── gate_msa
+#                     │ (×)     │
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │   +     │ ◄─── Residual connection
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │ LayerNorm│ (norm2)
+#                     │ (no bias)│
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │Modulate │ ◄─── shift_mlp, scale_mlp
+#                     │(adaLN)  │
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │   MLP   │ (GELU activation)
+#                     │         │
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │  Gate   │ ◄─── gate_mlp
+#                     │ (×)     │
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     ┌─────────┐
+#                     │   +     │ ◄─── Residual connection
+#                     └────┬────┘
+#                          │
+#                          ▼
+#                     Output x (N, T, D)
+
+# Conditioning Input c (N, T, D)
+#          │
+#          ▼
+#     ┌─────────┐
+#     │  SiLU   │
+#     └────┬────┘
+#          │
+#          ▼
+#     ┌─────────┐
+#     │ Linear  │ (6 × hidden_size)
+#     └────┬────┘
+#          │
+#          ▼
+#     ┌─────────┐
+#     │  Chunk  │ (6 parts)
+#     └────┬────┘
+#          │
+#          ├─── shift_msa
+#          ├─── scale_msa  
+#          ├─── gate_msa
+#          ├─── shift_mlp
+#          ├─── scale_mlp
+#          └─── gate_mlp
+
+# Please write our plan here.
+#
+# --- Implementation Plan ---
+#
+# 1. **Custom ODE Solver (`ar_ode_solver.py`)**
+#    - Create a new file: `flow_matching/solver/ar_ode_solver.py`.
+#    - Implement a new `ARSolver` class that inherits from `flow_matching.solver.solver.Solver`.
+#    - This solver will not use `torchdiffeq`. Instead, we will implement our own numerical integration methods.
+#    - Implement the `euler` method within the solver. It will take steps `dt` and update `x_t` based on the model's predicted velocity `v_t`. This needs to handle tensors where each token in a sequence can have its own time `t`.
+#    - Implement the `midpoint` method for more accurate integration.
+#    - The `sample` method in this class will orchestrate the generation process, calling the chosen numerical method iteratively.
+#    - Additionally we will need to specify how to sample. Since this is an auto-regressive model there are a bunch of choices we need to make. 
+#    - For example: Pure auto-regressive mode.
+#    -   You get a random token of image, since it is t=0 it is pure noise. 
+#    -   Solve the dx/dt=v(x,t) ode denoise the token using the number of steps passed to the euler or mid point solver
+#    -   Get a new random token from image, and t=0 and repeat the process until all the tokens of the image are denoised.
+#    - Flow mode:
+#    -   Get all the tokens that belong to the image and t=0 and denoise them all together.  
+#    - Batched auto-regressive mode:
+#    -   Instead of denoising one token at a time, denoise a batch of 'b' tokens simultaneously from t=0 to t=1. Then use this batch as context for the next batch.
+#    - Ladder (or Pipelined) mode:
+#    -   Maintain a fixed number of tokens being processed at different stages of denoising. For example, when one token's time `t` passes 0.25, a new token is introduced at `t=0`. This keeps the model's workload consistent.
+#    - The solver's `sample` method should be flexible, potentially accepting a `strategy` argument to switch between these modes ('autoregressive', 'flow', 'batched', 'ladder').
+
+# 2. **AR-DiT Model Implementation (`ar_dit.py`)**
+#    - **`ARDiTBlock`**:
+#        - This will be similar to the `DiTBlock` in the existing `DiT` model.
+#        - The key difference is that the conditioning (adaLN) parameters (`shift_msa`, `scale_msa`, etc.) will be of shape `(N, T, D)` to apply token-specific modulation. The `t` embedding will be projected to this shape.
+#    - **`Attention`**:
+#        - Implement the custom attention mechanism.
+#        - It needs to generate a mask based on the time `t` of each token.
+#        - Tokens with `t=1` will have full attention to other `t=1` tokens.
+#        - Tokens with `t<1` will have causal attention with respect to other `t<1` tokens, but full attention to all `t=1` tokens.
+#    - **`ARDiT` (main model class)**:
+#        - This class will assemble the `ARDiTBlock`s.
+#        - It will handle the initial processing of inputs:
+#            - Adding positional embeddings.
+#            - Sorting the tokens based on their time `t` values (descending, with `t=1` tokens first). It also needs to keep track of the original positions to reorder them back at the end.
+#        - The `forward` pass will take `x` and a tensor of times `t` (one for each token) and return the predicted velocity and a loss mask.
+#
+# 3. **Integration with Training Pipeline**
+#    - **`models/model_configs.py`**:
+#        - Add a new model type, `"ARDiT"`, to the `MODEL_CONFIGS` dictionary for the `cifar10` and `imagenet` datasets. This will specify the hyperparameters for our new model.
+#    - **`training/train_loop.py`**:
+#        - In `train_one_epoch`, add a new logic branch for when the model is `ARDiT`.
+#        - This branch will need to generate per-token times `t`.
+#        - It will need to handle the sorting of tokens and the loss mask returned by the model to compute the loss only on the tokens that should be predicted.
+#    - **`training/eval_loop.py`**:
+#        - In `eval_model`, add a new logic branch for `ARDiT`.
+#        - This will involve using the new `ARSolver` to generate samples autoregressively. The generation process will be slower as it's sequential.
+#
+# 4. **Argument Parsing (`train_arg_parser.py`)**
+#    - Add a new argument to select the `ARDiT` model. This will likely be `--model_type ARDiT`.
+#

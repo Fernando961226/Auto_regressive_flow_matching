@@ -82,8 +82,8 @@ def get_args_parser():
         "--model_type",
         default="UNet",
         type=str,
-        choices=["UNet", "DiT"],
-        help="Model type to use (UNet or DiT).",
+        choices=["UNet", "DiT", "ARDiT"],
+        help="Model type to use (UNet, DiT, ARDiT).",
     )
     parser.add_argument(
         "--data_path",
@@ -105,7 +105,7 @@ def get_args_parser():
     )
     parser.add_argument(
         "--ode_options",
-        default='{"step_size": 0.01}',
+        default='{"step_size": 0.01, "strategy": "flow"}',
         type=json.loads,
         help="ODE solver options. Eg. the midpoint solver requires step-size, dopri5 has no options to set.",
     )

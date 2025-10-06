@@ -10,12 +10,15 @@ import math
 from typing import Iterable
 
 import torch
+from einops import rearrange
 from flow_matching.path import CondOTProbPath, MixtureDiscreteProbPath
 from flow_matching.path.scheduler import PolynomialConvexScheduler
+from models.ar_dit import ARDiT
 from models.ema import EMA
 from torch.nn.parallel import DistributedDataParallel
 from torchmetrics.aggregation import MeanMetric
 from training.grad_scaler import NativeScalerWithGradNormCount
+
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +73,34 @@ def train_one_epoch(
         else:
             conditioning = {"label": labels}
 
-        if args.discrete_flow_matching:
+        if args.model_type == "ARDiT":
+            # ARDiT specific logic
+
+            samples = samples * 2.0 - 1.0
+            noise = torch.randn_like(samples).to(device)
+            if args.use_ema:
+                x_t, u_t, t, shuffle_indices = model.model.prepare_samples_for_training(
+                    samples, noise, path
+                )
+            else:
+                x_t, u_t, t, shuffle_indices = model.model.prepare_samples_for_training(
+                    samples, noise, path
+                )
+
+            with torch.amp.autocast("cuda"):
+                predicted_u_t, loss_mask = model(
+                    x_t, t, sorted_indices=shuffle_indices, extra={"label": labels}
+                )
+                # Apply the loss mask
+                loss = torch.pow(predicted_u_t - u_t, 2)
+                loss = loss.mean(
+                    dim=-1
+                )  # average over the dimmesnionality of the tokens
+                loss = (
+                    loss * loss_mask.float()
+                ).sum() / loss_mask.sum()  # only do the loss on tokens that not denoised
+
+        elif args.discrete_flow_matching:
             samples = (samples * 255.0).to(torch.long)
             t = torch.torch.rand(samples.shape[0]).to(device)
 

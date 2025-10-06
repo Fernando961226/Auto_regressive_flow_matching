@@ -5,6 +5,8 @@
 # LICENSE file in the root directory of this source tree.
 from typing import Any, Dict, Union
 
+from models.ar_dit import ARDiT, ARDiT_models
+
 from models.discrete_unet import DiscreteUNetModel
 from models.dit import DiT, DiT_models
 from models.ema import EMA
@@ -57,8 +59,18 @@ MODEL_CONFIGS = {
             "input_size": 32,
             "in_channels": 3,
             "num_classes": None,
-            "class_dropout_prob": 0,
+            "class_dropout_prob": 1.0,
             "learn_sigma": False,
+        },
+        "ARDiT": {
+            "size": "ARDiT-S/2",
+            "input_size": 32,
+            "in_channels": 3,
+            "num_classes": None,
+            "class_dropout_prob": 1.0,
+            "max_un_masked_ratio": 0.3,
+            "training_method_prob": 0.5,
+            "training_auto_regressive_mode_prob": 0.7,
         },
     },
     "imagenet": {
@@ -104,6 +116,16 @@ MODEL_CONFIGS = {
             "class_dropout_prob": 0.1,
             "learn_sigma": False,
         },
+        "ARDiT": {
+            "size": "ARDiT-S/2",
+            "input_size": 32,
+            "in_channels": 3,
+            "num_classes": 1000,
+            "class_dropout_prob": 0.1,
+            "max_un_masked_ratio": 0.3,
+            "training_method_prob": 0.5,
+            "training_auto_regressive_mode_prob": 0.7,
+        },
     },
 }
 
@@ -114,7 +136,7 @@ def instantiate_model(
     is_discrete: bool = False,
     use_ema: bool = False,
     **additional_kwargs,
-) -> Union[UNetModel, DiscreteUNetModel, DiT]:
+) -> Union[UNetModel, DiscreteUNetModel, DiT, ARDiT]:
     """
     Instantiate a model based on dataset and model type.
 
@@ -126,7 +148,7 @@ def instantiate_model(
         **additional_kwargs: Additional parameters to pass to the model
 
     Returns:
-        Union[UNetModel, DiscreteUNetModel, DiT]: The instantiated model
+        Union[UNetModel, DiscreteUNetModel, DiT, ARDiT]: The instantiated model
 
     Raises:
         ValueError: If the model type is not supported
@@ -154,6 +176,18 @@ def instantiate_model(
         dit_function = DiT_models[dit_size]
         config.update(additional_kwargs)
         model = dit_function(**config)
+
+    # Handle ARDiT models
+    elif model_type == "ARDiT":
+        ardit_size = config.pop("size")
+
+        assert (
+            ardit_size in ARDiT_models
+        ), f"ARDiT size {ardit_size} not found. Available: {list(ARDiT_models.keys())}"
+
+        ardit_function = ARDiT_models[ardit_size]
+        config.update(additional_kwargs)
+        model = ardit_function(**config)
 
     # Handle UNet models
     elif model_type == "UNet":

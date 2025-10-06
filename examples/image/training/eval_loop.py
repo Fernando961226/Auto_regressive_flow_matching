@@ -16,6 +16,7 @@ import torch
 from flow_matching.path import MixtureDiscreteProbPath
 from flow_matching.path.scheduler import PolynomialConvexScheduler
 from flow_matching.solver import MixtureDiscreteEulerSolver
+from flow_matching.solver.ar_ode_solver import ARSolver
 from flow_matching.solver.ode_solver import ODESolver
 from flow_matching.utils import ModelWrapper
 from models.discrete_unet import DiscreteUNetModel
@@ -77,6 +78,69 @@ class CFGScaledModel(ModelWrapper):
         return self.nfe_counter
 
 
+class CFGScaledARDiTModel(ModelWrapper):
+    def __init__(self, model: Module):
+        super().__init__(model)
+        self.nfe_counter = 0
+
+    @property
+    def module(self) -> Module:
+
+        module = (
+            self.model.module
+            if isinstance(self.model, DistributedDataParallel)
+            else self.model
+        )
+
+        module = self.model.model if isinstance(module, EMA) else self.model
+
+        return module
+
+        # return (
+        #     self.model.module
+        #     if isinstance(self.model, DistributedDataParallel)
+        #     else self.model
+        # )
+
+    def patchify(self, x: torch.Tensor) -> torch.Tensor:
+        return self.module.patchify(x)
+
+    def unpatchify(self, x: torch.Tensor) -> torch.Tensor:
+        return self.module.unpatchify(x)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        cfg_scale: float,
+        label: torch.Tensor,
+        **extra,
+    ):
+
+        if cfg_scale != 0.0:
+            with torch.amp.autocast("cuda"), torch.no_grad():
+                condition_free = self.module.sample(x, t, extra)
+                extra["label"] = label
+                conditional = self.module.sample(x, t, **extra)
+
+            result = (1.0 + cfg_scale) * conditional - cfg_scale * condition_free
+        else:
+            # Model is fully conditional, no cfg weighting needed
+            with torch.amp.autocast("cuda"), torch.no_grad():
+                extra["label"] = label
+                result = self.module.sample(x, t, **extra)
+
+        self.nfe_counter += 1
+
+        return result.to(dtype=torch.float32)
+
+    def reset_nfe_counter(self) -> None:
+        self.nfe_counter = 0
+
+    def get_nfe(self) -> int:
+        return self.nfe_counter
+
+
 def eval_model(
     model: DistributedDataParallel,
     data_loader: Iterable,
@@ -86,7 +150,10 @@ def eval_model(
     args: Namespace,
 ):
     gc.collect()
-    cfg_scaled_model = CFGScaledModel(model=model)
+    if args.model_type == "ARDiT":
+        cfg_scaled_model = CFGScaledARDiTModel(model=model)
+    else:
+        cfg_scaled_model = CFGScaledModel(model=model)
     cfg_scaled_model.train(False)
 
     if args.discrete_flow_matching:
@@ -100,6 +167,9 @@ def eval_model(
             vocabulary_size=257,
             source_distribution_p=p,
         )
+    elif args.model_type == "ARDiT":
+        solver = ARSolver(velocity_model=cfg_scaled_model)
+        ode_opts = args.ode_options
     else:
         solver = ODESolver(velocity_model=cfg_scaled_model)
         ode_opts = args.ode_options
@@ -144,6 +214,29 @@ def eval_model(
                     label=labels,
                     cfg_scale=args.cfg_scale,
                 )
+
+            elif args.model_type == "ARDiT":  # check that the model is ar_dit
+
+                # TODO: add get_time_discretization for ARDiT
+                # Continuous sampling with ARDiT
+                x_0 = torch.randn(samples.shape, dtype=torch.float32, device=device)
+
+                synthetic_samples = solver.sample(
+                    x_init=x_0,
+                    method=args.ode_method,
+                    return_intermediates=False,
+                    step_size=ode_opts.get("step_size", 0.1),
+                    strategy=ode_opts.get("strategy", "flow"),
+                    label=labels,  # go into **extra
+                    cfg_scale=args.cfg_scale,  # go into **extra
+                )
+
+                # Scaling to [0, 1] from [-1, 1]
+                synthetic_samples = torch.clamp(
+                    synthetic_samples * 0.5 + 0.5, min=0.0, max=1.0
+                )
+                synthetic_samples = torch.floor(synthetic_samples * 255)
+
             else:
                 # Continuous sampling
                 x_0 = torch.randn(samples.shape, dtype=torch.float32, device=device)

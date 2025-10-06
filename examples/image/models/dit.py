@@ -213,6 +213,7 @@ class DiT(nn.Module):
         self.out_channels = in_channels * 2 if learn_sigma else in_channels
         self.patch_size = patch_size
         self.num_heads = num_heads
+        self.num_classes = num_classes
 
         self.x_embedder = PatchEmbed(
             input_size, patch_size, in_channels, hidden_size, bias=True
@@ -220,9 +221,9 @@ class DiT(nn.Module):
         self.t_embedder = TimestepEmbedder(hidden_size)
 
         # Handle class labels (if provided)
-        if num_classes is not None:
+        if self.num_classes is not None:
             self.y_embedder = LabelEmbedder(
-                num_classes, hidden_size, class_dropout_prob
+                self.num_classes, hidden_size, class_dropout_prob
             )
         else:
             self.y_embedder = None
@@ -317,7 +318,7 @@ class DiT(nn.Module):
             ), f"Labels have shape {y.shape}, which does not match the batch dimension of the input {x.shape}"
             y = self.y_embedder(y, self.training)  # (N, D)
         else:
-            y = torch.zeros(x.shape[0], device=x.device)
+            y = torch.zeros(t.shape, device=x.device)  # (N, D)
 
         # Combine time and class labels
         c = t + y
