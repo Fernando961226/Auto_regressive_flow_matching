@@ -96,17 +96,15 @@ class CFGScaledARDiTModel(ModelWrapper):
 
         return module
 
-        # return (
-        #     self.model.module
-        #     if isinstance(self.model, DistributedDataParallel)
-        #     else self.model
-        # )
-
     def patchify(self, x: torch.Tensor) -> torch.Tensor:
         return self.module.patchify(x)
 
     def unpatchify(self, x: torch.Tensor) -> torch.Tensor:
         return self.module.unpatchify(x)
+    
+
+    def get_shuffled_indexes(self, size, dim, device):
+           return self.module.get_shuffled_indexes(size, dim, device)
 
     def forward(
         self,
