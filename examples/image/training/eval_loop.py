@@ -101,10 +101,9 @@ class CFGScaledARDiTModel(ModelWrapper):
 
     def unpatchify(self, x: torch.Tensor) -> torch.Tensor:
         return self.module.unpatchify(x)
-    
 
     def get_shuffled_indexes(self, size, dim, device):
-           return self.module.get_shuffled_indexes(size, dim, device)
+        return self.module.get_shuffled_indexes(size, dim, device)
 
     def forward(
         self,
@@ -213,26 +212,43 @@ def eval_model(
                     cfg_scale=args.cfg_scale,
                 )
 
-            elif args.model_type == "ARDiT":  # check that the model is ar_dit
+            elif args.model_type == "ARDiT":  # Autoregressive DiT model sampling
+                """
+                ARDiT Sampling Process:
+                1. Initialize with random noise (x_0) from standard normal distribution
+                2. Use ARSolver to perform autoregressive generation with ODE integration
+                3. The solver handles per-token timesteps and attention masking
+                4. Apply post-processing to convert from [-1,1] to [0,255] pixel values
+                """
 
-                # TODO: add get_time_discretization for ARDiT
-                # Continuous sampling with ARDiT
+                # Initialize with random noise - this will be progressively denoised
+                # Shape: (B, C, H, W) - batch of random noise images
                 x_0 = torch.randn(samples.shape, dtype=torch.float32, device=device)
 
+                # Generate samples using autoregressive ODE solver
+                # The ARSolver handles:
+                # - Per-token timestep management (each patch can have different t)
+                # - Autoregressive attention masking (causal attention)
+                # - ODE integration (Euler/Midpoint methods)
+                # - Strategy selection (flow vs autoregressive generation)
                 synthetic_samples = solver.sample(
-                    x_init=x_0,
-                    method=args.ode_method,
-                    return_intermediates=False,
-                    step_size=ode_opts.get("step_size", 0.1),
-                    strategy=ode_opts.get("strategy", "flow"),
-                    label=labels,  # go into **extra
-                    cfg_scale=args.cfg_scale,  # go into **extra
+                    x_init=x_0,  # Random noise starting point
+                    method=args.ode_method,  # Integration method: 'euler' or 'midpoint'
+                    return_intermediates=False,  # Don't save intermediate steps
+                    step_size=ode_opts.get(
+                        "step_size", 0.1
+                    ),  # ODE integration step size
+                    strategy=ode_opts.get("strategy", "flow"),  # Generation strategy
+                    label=labels,  # Class labels for conditional generation
+                    cfg_scale=args.cfg_scale,  # Classifier-free guidance scale
                 )
 
-                # Scaling to [0, 1] from [-1, 1]
+                # Post-processing: Convert from model's [-1,1] range to [0,255] pixel values
+                # Step 1: Scale from [-1,1] to [0,1]
                 synthetic_samples = torch.clamp(
                     synthetic_samples * 0.5 + 0.5, min=0.0, max=1.0
                 )
+                # Step 2: Scale to [0,255] and quantize to integers
                 synthetic_samples = torch.floor(synthetic_samples * 255)
 
             else:

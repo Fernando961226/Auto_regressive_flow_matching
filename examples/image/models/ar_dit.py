@@ -13,7 +13,7 @@
 import torch
 import torch.nn as nn
 from einops import rearrange
-from timm.models.vision_transformer import Mlp, PatchEmbed
+from timm.models.vision_transformer import Mlp
 
 from .dit import get_2d_sincos_pos_embed, LabelEmbedder, TimestepEmbedder
 
@@ -310,85 +310,112 @@ class ARDiT(nn.Module):
         return x, update_mask
 
     @torch.no_grad()
-    def sample(self, x, t, sort_indices, un_mask_columns, **extra):
+    def sample(
+        self,
+        x: torch.Tensor,
+        t: torch.Tensor,
+        sort_indices: torch.Tensor,
+        un_mask_columns: int,
+        **extra,
+    ) -> torch.Tensor:
         """
-        Generate velocity field to generate samples.
+        Generate velocity field for autoregressive sampling in ARDiT.
 
-        Steps:
-            1. Embed x and add positional embeddings
-            2. Sort tokens by according to the sort_indices (this is to set the generation order for the autoregressive models)
-            3. create the conditionings tokens with the time embeddings and class embeddings
-            4. Only use un_maked_token set by un_mask_columns (if un_mask_columns only pass the first 2 tokens )
-            5. Create attention mask of the un_mask token
-            6. Process through blocks and Final layer to obtain velocity
-            7. Put back velocity token back to the original shape
-            8. Set velocity to be zero for all tokens where t>=1
+        This is the core sampling method that:
+        1. Processes only a subset of tokens (unmasked columns)
+        2. Applies causal attention masking for autoregressive generation
+        3. Computes velocity field for ODE integration
+        4. Ensures tokens with t>=1 have zero velocity (already denoised)
+
+        Detailed Steps:
+        1. Embed patches and add positional embeddings
+        2. Sort tokens according to generation order (sort_indices)
+        3. Create conditioning (time + class embeddings)
+        4. Mask to only process first 'un_mask_columns' tokens
+        5. Apply causal attention mask (tokens can only attend to previous tokens)
+        6. Process through transformer blocks to get velocity field
+        7. Restore original token order
+        8. Zero out velocity for fully denoised tokens (t>=1)
 
         Args:
-            x (torch.Tensor): your sample (B,T,D)
-            t (torch.Tensor): the time for each token (B,T)
-            sort_indices (torch.Tensor): Integer indices tensor which specifies which indices to sort the x and t tensors (B,T).
-            un_mask_columns (int): Tell which colums for dimmension T are un_masked thus should be passed to the transformer.
-            extra:(dict) dictionary of additional inputs, e.g., class labels
-        Output:
-            vf (torch.Tensor): Velocity for each token (B,T,D), it must be zero if t>=1
+            x (torch.Tensor): Input patches (B, T, D) where B=batch, T=tokens, D=patch_dim
+            t (torch.Tensor): Timesteps for each token (B, T), values in [0,1]
+            sort_indices (torch.Tensor): Generation order indices (B, T)
+            un_mask_columns (int): Number of tokens to process (1 to T)
+            **extra: Additional inputs like class labels, cfg_scale
 
+        Returns:
+            torch.Tensor: Velocity field (B, T, D) for ODE integration.
+                Zero for tokens where t>=1 (already denoised)
         """
 
-        # assert t>1 does not exists
+        # Validate input timesteps (must be in [0,1] range)
         assert torch.all(
             t <= 1.0
         ), f"All timesteps must be <= 1.0, but found max value: {t.max().item()}"
 
-        # assert t and x has all dimmension match minus the last one since x has one more dimmension.
+        # Validate tensor shapes match
         assert (
             t.shape == x.shape[:-1]
         ), f"t and x must have matching dimensions except the last one. t shape: {t.shape}, x shape: {x.shape}"
 
+        # Initialize velocity field output
         vf_sorted = torch.zeros_like(x)
         B, T, D_in = x.shape
 
-        # embed x and add positional embeddings
+        # Step 1: Embed patches and add positional embeddings
+        # Convert patch tokens to hidden representations
         x = self.x_embedder(x) + self.pos_embed
         B, T, D_hidden = x.shape
 
-        # Sort tokens by according to the sort_indices
-        t_sorted = ARDiT.shuffle_tokens(sort_indices, t)
+        # Step 2: Sort tokens according to generation order
+        # This determines which tokens are processed first in autoregressive generation
         x_sorted = ARDiT.shuffle_tokens(
             sort_indices.unsqueeze(-1).expand(-1, -1, D_hidden), x
         )
 
-        t_emb = self.t_embedder(t_sorted.flatten()).reshape(B, T, D_hidden)
+        # Step 3: Create conditioning embeddings (time + class)
+        # Time embeddings for each token's timestep
+        t_emb = self.t_embedder(t.flatten()).reshape(B, T, D_hidden)
 
+        # Add class embeddings if available
         if self.num_classes is not None and "label" in extra:
             y = extra["label"]
             y_emb = self.y_embedder(y, self.training)
-            c = t_emb + y_emb.unsqueeze(1)
+            c = t_emb + y_emb.unsqueeze(1)  # Broadcast class embedding to all tokens
         else:
             c = t_emb
 
+        # Step 4: Mask to only process first 'un_mask_columns' tokens
+        # This implements the autoregressive constraint - only process available tokens
         x_masked = x_sorted[:, :un_mask_columns, ...]
         c_masked = c[:, :un_mask_columns, ...]
-        t_masked = t_sorted[:, :un_mask_columns, ...]
+        t_masked = t[:, :un_mask_columns, ...]
 
-        # Create attention mask for group causal attention
+        # Step 5: Create causal attention mask
+        # Ensures tokens can only attend to previous tokens in generation order
         mask = self.create_attention_mask(t_masked)
 
-        # Process through blocks
+        # Step 6: Process through transformer blocks
+        # Apply autoregressive attention and compute velocity field
         for block in self.blocks:
             x_masked = block(x_masked, c_masked, mask=mask)
         vf_masked = self.final_layer(x_masked, c_masked)
 
+        # Step 7: Place computed velocities back in sorted order
         vf_sorted[:, :un_mask_columns, ...] = vf_masked
-        # Unsort tokens back to original order
+
+        # Step 8: Restore original token order
         vf = ARDiT.unshuffle_tokens(
             sort_indices.unsqueeze(-1).expand(-1, -1, D_in), vf_sorted
         )
 
-        # Set velocity to zero if t>=1
+        # Step 9: Zero out velocity for fully denoised tokens (t>=1)
+        # These tokens are already at the target and shouldn't change
         t_mask = t >= 1
         vf[t_mask.unsqueeze(-1).expand(-1, -1, D_in)] = 0
 
+        # Final validation
         assert vf.shape == (
             B,
             T,
@@ -397,7 +424,7 @@ class ARDiT(nn.Module):
 
         return vf
 
-    def create_attention_mask(self, t_sorted):
+    def create_attention_mask(self, t_sorted: torch.Tensor) -> torch.Tensor:
         """
         Create attention mask for group causal attention.
 
@@ -416,7 +443,6 @@ class ARDiT(nn.Module):
                 where B is the batch size, H is number of heads, and T is the number of tokens
         """
         B, T = t_sorted.shape
-        device = t_sorted.device
 
         # Vectorized mask creation: compare all pairs at once
         # t_sorted[:, None, :] has shape (B, 1, T) - "to" tokens (keys)
@@ -432,7 +458,9 @@ class ARDiT(nn.Module):
 
         return mask
 
-    def batch_training(self, x):
+    def batch_training(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Generate diffusion timesteps for autoregressive batch training of AR-DiT.
 
@@ -458,15 +486,13 @@ class ARDiT(nn.Module):
                 W: width
 
         Returns:
-            x: (torch.Tensor): Patchify version of x
-                B: batch size
-                T: number of patches (H*W / patch_size^2)
-                D: patch_size^2
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor]: A tuple containing:
+                - x (torch.Tensor): Patchified version of x with shape (B, T, D)
+                - t (torch.Tensor): Timestep tensor of shape (B, T) with values in [0, 1]
+                - shuffle_indices (torch.Tensor): Shuffle indices of shape (B, T)
 
-            t_unshuffle (torch.Tensor:) Timestep tensor of shape (B, T) where:
-                B: batch size
-                T: number of patches (H*W / patch_size^2)
-                Values are in range [0, 1] with 1 indicating fully denoised tokens
+        Raises:
+            ValueError: If remaining tokens is less than or equal to 1.
 
         Example:
             For input with 6 patches and max_un_masked_ratio=0.33:
@@ -546,7 +572,9 @@ class ARDiT(nn.Module):
 
         return x, t, shuffle_indices
 
-    def auto_regressive_training(self, x, mode=0):
+    def auto_regressive_training(
+        self, x: torch.Tensor, mode: int = 0
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Generate diffusion timesteps for causal attention training of AR-DiT.
         All token where t<1 are likely to have a different t thus no groups.
@@ -569,25 +597,21 @@ class ARDiT(nn.Module):
         the first token which can only attent to itself and all token in t=1, would most likely have a high t.
         Mode 1 avoid this issue, but instead has the issue that all tokens follow a nice t pattern.
 
-
         Args:
             x (torch.Tensor): Input tensor of shape (B, C, H, W) where:
                 B: batch size
                 C: number of channels
                 H: height
                 W: width
+            mode (int): Training mode selector. Defaults to 0.
+                - 0: Time Rand Mode (random timesteps)
+                - 1: Time Slope Mode (linear timesteps)
 
         Returns:
-            x: (torch.Tensor): Patchify version of the input
-                B: batch size
-                T: number of patches (H*W / patch_size^2)
-                D: patch_size^2
-
-            t_unshuffle (torch.Tensor:) Timestep tensor of shape (B, T) where:
-                B: batch size
-                T: number of patches (H*W / patch_size^2)
-                Values are in range [0, 1] with 1 indicating fully denoised tokens
-
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor]: A tuple containing:
+                - x (torch.Tensor): Patchified version of x with shape (B, T, D)
+                - t (torch.Tensor): Timestep tensor of shape (B, T) with values in [0, 1]
+                - shuffle_indices (torch.Tensor): Shuffle indices of shape (B, T)
         """
 
         # Convert input images to patches: (B, C, H, W) -> (B, T, D)
@@ -634,24 +658,28 @@ class ARDiT(nn.Module):
         t = ARDiT.unshuffle_tokens(shuffle_indices, t_shuffled)
         return x, t, shuffle_indices
 
-    def prepare_samples_for_training(self, samples, noise, path):
+    def prepare_samples_for_training(
+        self, samples: torch.Tensor, noise: torch.Tensor, path: object
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Prepare samples for training.
 
         Args:
-            samples (torch.Tensor): Samples to prepare. (B C H W)
-            noise (torch.Tensor): Noise to use for training. (B C H W)
-            path (CondOTProbPath): Path to use for training.
+            samples (torch.Tensor): Samples to prepare with shape (B, C, H, W).
+            noise (torch.Tensor): Noise to use for training with shape (B, C, H, W).
+            path (object): Path object to use for training (CondOTProbPath).
 
         Returns:
-            x_t (torch.Tensor): Prepared samples. (B T D)
-            u_t (torch.Tensor): Prepared noise. (B T D)
-            t (torch.Tensor): Prepared timesteps. (B T)
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]: A tuple containing:
+                - x_t (torch.Tensor): Prepared samples with shape (B, T, D)
+                - u_t (torch.Tensor): Prepared velocities with shape (B, T, D)
+                - t (torch.Tensor): Prepared timesteps with shape (B, T)
+                - shuffle_indices (torch.Tensor): Shuffle indices with shape (B, T)
         """
 
         assert (
             noise.shape == samples.shape
-        ), f"noise shape and sample shape do not match"
+        ), f"noise shape ({noise.shape}) and sample shape ({samples.shape}) do not match"
 
         if torch.rand(1) <= self.training_method_prob:
             mode = 0 if torch.rand(1) <= self.training_auto_regressive_mode_prob else 1
@@ -671,7 +699,7 @@ class ARDiT(nn.Module):
 
         assert (
             noise.shape == samples.shape
-        ), f"noise shape and sample shape do not match"
+        ), f"noise shape ({noise.shape}) and sample shape ({samples.shape}) do not match"
 
         path_sample = path.sample(t=t, x_0=noise, x_1=samples)
         x_t = path_sample.x_t
@@ -690,7 +718,9 @@ class ARDiT(nn.Module):
         return x_t, u_t, t, shuffle_indices
 
     @staticmethod
-    def get_shuffled_indexes(size, dim, device):
+    def get_shuffled_indexes(
+        size: tuple, dim: int, device: torch.device
+    ) -> torch.Tensor:
         """
         Get the shuffled indexes for a given size and dimension.
 
@@ -698,34 +728,46 @@ class ARDiT(nn.Module):
             size (tuple): The size of the tensor.
             dim (int): The dimension to shuffle.
             device (torch.device): The device to use.
-        """
 
+        Returns:
+            torch.Tensor: Shuffled indices with the same shape as size.
+        """
         rand_floats = torch.randn(size, device=device)
         indices_argsort = rand_floats.argsort(dim=dim)
 
         return indices_argsort
 
     @staticmethod
-    def shuffle_tokens(shuffle_indexes, source):
+    def shuffle_tokens(
+        shuffle_indexes: torch.Tensor, source: torch.Tensor
+    ) -> torch.Tensor:
         """
         Shuffle the time or masked tensor of shape (B, T) for a given source.
 
         Args:
             shuffle_indexes (torch.Tensor): The shuffled indexes.
             source (torch.Tensor): The source to shuffle.
+
+        Returns:
+            torch.Tensor: Shuffled tensor with the same shape as source.
         """
         x_shuffled = torch.zeros_like(source, dtype=source.dtype, device=source.device)
         x_shuffled.scatter_(1, shuffle_indexes, source)
         return x_shuffled
 
     @staticmethod
-    def unshuffle_tokens(shuffle_indexes, shuffled_source):
+    def unshuffle_tokens(
+        shuffle_indexes: torch.Tensor, shuffled_source: torch.Tensor
+    ) -> torch.Tensor:
         """
         Unshuffle the time or masked tensor of shape (B, T) for a given source.
 
         Args:
             shuffle_indexes (torch.Tensor): The shuffled indexes.
             shuffled_source (torch.Tensor): The source to unshuffle.
+
+        Returns:
+            torch.Tensor: Unshuffled tensor with the same shape as shuffled_source.
         """
         return torch.gather(shuffled_source, 1, shuffle_indexes)
 
@@ -738,19 +780,19 @@ class ARDiT(nn.Module):
 
 
 def ARDiT_XL_2(**kwargs):
-    return ARDiT(depth=28, hidden_size=1152, patch_size=2, num_heads=16, **kwargs)
+    return ARDiT(depth=28, hidden_size=1152, patch_size=4, num_heads=16, **kwargs)
 
 
 def ARDiT_L_2(**kwargs):
-    return ARDiT(depth=24, hidden_size=1024, patch_size=2, num_heads=16, **kwargs)
+    return ARDiT(depth=24, hidden_size=1024, patch_size=4, num_heads=16, **kwargs)
 
 
 def ARDiT_B_2(**kwargs):
-    return ARDiT(depth=12, hidden_size=768, patch_size=2, num_heads=12, **kwargs)
+    return ARDiT(depth=12, hidden_size=768, patch_size=4, num_heads=12, **kwargs)
 
 
 def ARDiT_S_2(**kwargs):
-    return ARDiT(depth=12, hidden_size=384, patch_size=2, num_heads=6, **kwargs)
+    return ARDiT(depth=12, hidden_size=384, patch_size=4, num_heads=6, **kwargs)
 
 
 ARDiT_models = {

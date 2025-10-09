@@ -3,6 +3,7 @@ import unittest
 import torch
 from flow_matching.solver.ar_ode_solver import ARSolver
 
+
 # Mock velocity model that mimics the ARDiT interface
 class MockVelocityModel:
     """Mock velocity model that provides the interface expected by ARSolver."""
@@ -151,20 +152,114 @@ class TestARSolver(unittest.TestCase):
         # They should produce different results (different numerical methods)
         self.assertFalse(torch.allclose(result_euler, result_midpoint, atol=1e-6))
 
-    def test_velocity_model_interface(self):
-        """Test that the velocity model interface works correctly."""
+    def test_grid_constructor_basic(self):
+        """Test that _grid_constructor creates correct time grids."""
+        device = torch.device("cpu")
+
+        # Test with step_size = 0.1 (should create 10 intervals)
+        step_size = 0.1
+        t_values, dt = ARSolver._grid_constructor(step_size, device)
+
+        # Check that dt matches the input step_size
+        self.assertAlmostEqual(dt.item(), step_size, places=6)
+
+        # Check that the grid starts at 0 and ends at 1
+        self.assertAlmostEqual(t_values[0].item(), 0.0, places=6)
+        self.assertAlmostEqual(t_values[-1].item(), 1.0, places=6)
+
+        # Check the number of points: for step_size=0.1, we expect 10 points
+        # (which gives 9 intervals, but the constructor uses linspace with num_steps points)
+        expected_num_points = int(1 / step_size)
+        self.assertEqual(len(t_values), expected_num_points)
+
+    def test_grid_constructor_step_sizes(self):
+        """Test _grid_constructor with various step sizes."""
+        device = torch.device("cpu")
+
+        test_cases = [
+            (0.1, 10),  # step_size=0.1 -> 10 points
+            (0.2, 5),  # step_size=0.2 -> 5 points
+            (0.25, 4),  # step_size=0.25 -> 4 points
+            (0.5, 2),  # step_size=0.5 -> 2 points
+            (1.0, 1),  # step_size=1.0 -> 1 point
+        ]
+
+        for step_size, expected_points in test_cases:
+            with self.subTest(step_size=step_size):
+                t_values, dt = ARSolver._grid_constructor(step_size, device)
+
+                # Check number of points
+                self.assertEqual(len(t_values), expected_points)
+
+                # Check start and end
+                self.assertAlmostEqual(t_values[0].item(), 0.0, places=6)
+                self.assertAlmostEqual(t_values[-1].item(), 1.0, places=6)
+
+                # Check that dt is correct
+                self.assertAlmostEqual(dt.item(), step_size, places=6)
+
+    def test_grid_constructor_spacing(self):
+        """Test that _grid_constructor creates evenly spaced grids."""
+        device = torch.device("cpu")
+
+        step_size = 0.1
+        t_values, dt = ARSolver._grid_constructor(step_size, device)
+
+        # Calculate actual spacing between consecutive points
+        if len(t_values) > 1:
+            actual_spacings = t_values[1:] - t_values[:-1]
+
+            # All spacings should be approximately equal
+            mean_spacing = actual_spacings.mean()
+            for spacing in actual_spacings:
+                self.assertAlmostEqual(spacing.item(), mean_spacing.item(), places=6)
+
+    def test_grid_constructor_non_integer_steps(self):
+        """Test _grid_constructor with step sizes that don't divide 1 evenly."""
+        device = torch.device("cpu")
+
+        # Test with step_size = 0.15 (1/0.15 = 6.666... is not an integer)
+        step_size = 0.15
+
+        # This should trigger the warning path and adjust the step size
+        import warnings
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            t_values, dt = ARSolver._grid_constructor(step_size, device)
+
+            # Check that warnings were raised
+            self.assertGreater(len(w), 0)
+
+        # Grid should still be valid
+        self.assertAlmostEqual(t_values[0].item(), 0.0, places=6)
+        self.assertAlmostEqual(t_values[-1].item(), 1.0, places=6)
+
+        # The adjusted dt should divide 1 evenly
+        num_points = len(t_values)
+        if num_points > 1:
+            expected_dt = 1.0 / (num_points - 1)
+            self.assertAlmostEqual(dt.item(), expected_dt, places=6)
+
+    def test_grid_constructor_integration_with_solver(self):
+        """Test that the grid constructor integrates correctly with the solver."""
         mock_model = MockVelocityModel()
         ar_solver = ARSolver(velocity_model=mock_model)
 
-        # Test that the velocity model is called correctly
-        x = torch.zeros(1, 4, 2)
-        t = torch.ones(1, 4) * 0.5
+        x_init = torch.zeros(1, 4, 2)
+        step_size = 0.1
 
-        # This should not raise an error
-        velocity = mock_model(x, t)
+        # Sample using the solver
+        result = ar_solver.sample(
+            x_init, step_size=step_size, method="euler", strategy="flow"
+        )
 
-        # Check that velocity has the right shape
-        self.assertEqual(velocity.shape, x.shape)
+        # Verify the grid was used correctly by checking the result is computed
+        self.assertEqual(result.shape, x_init.shape)
+
+        # The integration should have advanced from t=0 to t=1
+        # With our mock model (velocity = 2*t), the final result should be non-zero
+        self.assertFalse(torch.allclose(result, x_init, atol=1e-6))
 
 
 if __name__ == "__main__":
